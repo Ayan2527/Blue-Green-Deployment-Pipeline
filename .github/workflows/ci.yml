@@ -1,4 +1,4 @@
-name: CI/CD
+name: CI/CD Blue Green Deployment
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-and-push:
-    name: Build and push image
+    name: Build and push Image
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ github.sha }}
@@ -51,7 +51,7 @@ jobs:
             bash deploy.sh ${{ secrets.DOCKERHUB_USERNAME }}/blue-green-app:${{ needs.build-and-push.outputs.tag }}
 
   verify:
-    name: Verify from outside
+    name: Verification of Deployment 
     needs: deploy
     runs-on: ubuntu-latest
     steps:
