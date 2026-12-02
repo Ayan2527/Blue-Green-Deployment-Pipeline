@@ -7,6 +7,7 @@ on:
       - 'Dockerfile'
       - 'index.html'
       - 'green/**'
+  workflow_dispatch:
 
 concurrency:
   group: deploy-main
@@ -48,3 +49,55 @@ jobs:
             set -e
             cd /home/ubuntu/blue-green-deployment-platform/scripts
             bash deploy.sh ${{ secrets.DOCKERHUB_USERNAME }}/blue-green-app:${{ needs.build-and-push.outputs.tag }}
+
+  verify:
+    name: Verify from outside
+    needs: deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check site responds
+        run: curl -fsS --retry 5 --retry-delay 3 --retry-connrefused http://${{ secrets.VM_HOST }}/ > /dev/null
+
+  rollback:
+    name: Roll back on failed verification
+    needs: [deploy, verify]
+    if: ${{ always() && needs.deploy.result == 'success' && needs.verify.result == 'failure' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          script: bash /home/ubuntu/blue-green-deployment-platform/scripts/rollback.sh
+
+  notify:
+    name: Notify Slack
+    needs: [build-and-push, deploy, verify, rollback]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Slack message
+        env:
+          WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
+          BUILD: ${{ needs.build-and-push.result }}
+          DEPLOY: ${{ needs.deploy.result }}
+          VERIFY: ${{ needs.verify.result }}
+          ROLLBACK: ${{ needs.rollback.result }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then echo "No Slack webhook set, skipping"; exit 0; fi
+          if [ "$ROLLBACK" = "success" ]; then
+            MSG=":warning: Release rolled back, previous version restored"
+          elif [ "$BUILD" = "success" ] && [ "$DEPLOY" = "success" ] && [ "$VERIFY" = "success" ]; then
+            MSG=":white_check_mark: Deployed successfully"
+          elif [ "$BUILD" = "success" ] && [ "$DEPLOY" = "failure" ]; then
+            MSG=":x: Deploy failed, previous version still live"
+          else
+            MSG=":x: Pipeline failed"
+          fi
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          TEXT="$MSG
+          Commit: ${GITHUB_SHA::7} by $GITHUB_ACTOR
+          <$RUN_URL|View run>"
+          PAYLOAD=$(jq -n --arg text "$TEXT" '{text: $text}')
+          curl -fsS -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$WEBHOOK"
